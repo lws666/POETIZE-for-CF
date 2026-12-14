@@ -304,7 +304,9 @@
         showPasswordDialog: false,
         password: "",
         tips: "",
-        scrollTop: 0
+        scrollTop: 0,
+        /** 当前文章已成功计数一次；路由切换时重置 */
+        countedArticleId: null
       };
     },
     created() {
@@ -333,6 +335,7 @@
         this.articleContentHtml = ''
         this.subscribe = false
         this.tips = ''
+        this.countedArticleId = null
         // 滚动到顶部，和正常打开文章的行为一致
         window.scrollTo && window.scrollTo(0, 0)
         this.getArticle(localStorage.getItem('article_password_' + newId))
@@ -340,6 +343,14 @@
       }
     },
     methods: {
+      /** 成功访问文章正文后计一次热度，失败静默 */
+      countArticleView(articleId) {
+        const id = Number(articleId || this.id)
+        if (!Number.isFinite(id) || id <= 0 || this.countedArticleId === id) return
+        this.countedArticleId = id
+        this.$http.post(this.$constant.baseURL + "/article/view", { id })
+          .catch(() => { /* 热度失败不影响阅读 */ })
+      },
       /**
        * 文章订阅提示 —— 纯 DOM 实现，不用 Element 的 $message。
        *
@@ -627,6 +638,11 @@
                * 否则用户登录后回到文章，底部还挂着「该文章需要登录」的弹窗。
                */
               this.showPasswordDialog = false;
+              /**
+               * 热度：每次成功加载正文 +1，刷新/再次访问都会重新触发；
+               * 同一实例内重复渲染不再重复计数，路由切换会重置 countedArticleId。
+               */
+              this.countArticleView(res.data.id);
               this.$nextTick(() => {
                 document.querySelectorAll('.el-message-box__wrapper').forEach(el => {
                   const vm = el.__vue__

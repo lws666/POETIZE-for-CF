@@ -25,6 +25,8 @@ export interface Env {
   UPLOAD_TOKEN?: string
   /** 允许的前端源（CORS），逗号分隔 */
   ALLOWED_ORIGINS?: string
+  /** 一次性 bootstrap 令牌：仅在库中尚无站长时允许创建首位站长 */
+  BOOTSTRAP_TOKEN?: string
 }
 
 /** 统一响应信封 */
@@ -90,6 +92,8 @@ export interface UserVO {
 export interface PostRow {
   id: number
   slug: string
+  /** 文章热度；旧库迁移前可能不存在，读取时用 ?? 0 兜底 */
+  view_count?: number
   title: string
   date: string
   updated: string

@@ -3,6 +3,7 @@ import { getCookie } from 'hono/cookie'
 import type { Env, Role, UserRow } from './types'
 import { sha256 } from './crypto'
 import { forbidden, unauthorized } from './response'
+import { roleOf } from './userModel'
 
 export interface AuthUser {
   id: number
@@ -37,10 +38,12 @@ export async function resolveUser(c: Context<AuthCtx & { Bindings: Env }>): Prom
           WHERE s.token_hash = ?1`
       )
       .bind(await sha256(sid))
-      .first<{ user_id: number; expires_at: string; id: number; username: string; role: Role; disabled: number }>()
+      .first<{ user_id: number; expires_at: string; id: number; username: string; role: Role; user_type: number; disabled: number }>()
 
     if (row && !row.disabled && new Date(row.expires_at) > new Date()) {
-      return { id: row.id, username: row.username, role: row.role, via: 'session' }
+      // 始终从 user_type 推导 role，忽略库里可能残留的旧值，
+      // 避免 user_type=1 + role=admin 的组合通过 requireAdmin 提权。
+      return { id: row.id, username: row.username, role: roleOf(row.user_type), via: 'session' }
     }
   }
 

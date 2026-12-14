@@ -93,7 +93,7 @@ export function toLegacyArticle(
     sort: { id: opts.sortIdByName?.get(sortName) ?? 0, sortName: sortName || '未分类' },
     labelId: labelName ? (opts.labelIds?.get(labelName) ?? null) : null,
     label: { id: labelName ? (opts.labelIds?.get(labelName) ?? 0) : 0, labelName: labelName || '' },
-    viewCount: 0,
+    viewCount: Number((r as PostRow & { view_count?: number }).view_count ?? 0),
     likeCount: 0,
     commentCount: 0,
     hasVideo: false,

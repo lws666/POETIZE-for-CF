@@ -8,12 +8,12 @@
 
 ## 〇、Fork 必改表（新人部署前逐项确认）
 
-本仓库的配置保留着原作者（lin）自己线上在用的真实值。**这些值不要从仓库里删掉或替换成占位符**——它们是他生产环境正常运行的配置。你 Fork / 克隆之后，需要在**你自己的副本**里按下面 6 项改成你自己的值，原样部署会连到他的 D1 / B2、被 CORS 拦截成白屏，或因域名不属于你而部署失败。
+本仓库的 `database_id` 已改为 `<YOUR_D1_DATABASE_ID>` 占位符，CI 会从 Secret 注入；其余配置仍保留原作者（lin）自己线上在用的值。**这些非占位值不要从仓库里删掉**——它们是他生产环境正常运行的配置。你 Fork / 克隆之后，需要在**你自己的副本**里按下面 6 项改成你自己的值，原样部署会连到他的 B2、被 CORS 拦截成白屏，或因域名不属于你而部署失败。
 
 | # | 文件 | 当前是 lin 的值 | 你在 Fork 里改成 | 不改的后果 |
 |---|---|---|---|---|
 | 1 | `backend/wrangler.toml` | `routes` 三条 `custom_domain`：`api.lwsnb.dpdns.org` / `api.lwsnb.eu.cc` / `img.lwsnb.eu.cc` | 删掉整个 `routes` 数组（域名去 Dashboard → Domains & Routes 手动绑定），或换成你自己的 api / img 域名 | 域名不在你的 Cloudflare 账号 → `wrangler deploy` 报错 |
-| 2 | `backend/wrangler.toml` | `database_id = "d894eec2-4dc8-473a-92ca-efe3c13261de"`（真实 ID） | 你自己的 D1 ID。走 CI 自动部署时改成 `<YOUR_D1_DATABASE_ID>` 并配 Secret `D1_DATABASE_ID`（CI 的 `sed` 只替换这个占位符） | 连到 lin 的库；或 CI 沿用他的 ID |
+| 2 | `backend/wrangler.toml` | `database_id = "<YOUR_D1_DATABASE_ID>"`（占位符） | 走 CI 自动部署：在 GitHub 配 Secret `D1_DATABASE_ID`，CI 注入占位符并 fail-closed 校验；手动部署：本地临时替换后部署，提交前不要写回真实 ID | 未配置 Secret 时 CI 失败；绝不能再使用原公开示例库 ID |
 | 3 | `backend/wrangler.toml` | `ALLOWED_ORIGINS` 只放行 `www.lwsnb.eu.cc` 和几个 pages.dev | 加上你的前端域名，如 `https://你的域名` | CORS 被拒 → 前端**白屏** |
 | 4 | `backend/wrangler.toml` | `B2_BUCKET = "Valaxy"`、`B2_PUBLIC_URL = "https://img.lwsnb.eu.cc"`、`B2_ENDPOINT` / `B2_REGION`（他的区域）、`MAIL_FROM = "lwsnb555555@gmail.com"`、`MAIL_FROM_NAME = "谢谢の博客"` | 换成你自己的桶名、图片域名、区域、已验证发件邮箱 | 图片 404 / 邮件从 lin 的邮箱发出 |
 | 5 | `fe/src/utils/constant.js` | `baseURL: "https://api.lwsnb.eu.cc/api/legacy"` | `https://你的-worker-域名/api/legacy` | 前端请求打到 lin 的 API |
@@ -54,8 +54,9 @@
 | `D1_DATABASE_ID` | D1 数据库 ID | **后端工作流必需** |
 
 > [!IMPORTANT]
-> `D1_DATABASE_ID` 容易漏配。后端工作流会用 `sed` 把它注入 `backend/wrangler.toml`
-> 的 `<YOUR_D1_DATABASE_ID>` 占位符，缺这个 Secret 会直接报错退出。
+> `D1_DATABASE_ID` 必须配置。后端工作流会用 `sed` 把它注入 `backend/wrangler.toml`
+> 的 `<YOUR_D1_DATABASE_ID>` 占位符，并检查：Secret 非空、占位符已被替换、值是 UUID、
+> 且不是原公开示例库 ID。任一检查失败 CI 都会退出，不会部署。
 
 ### 3. 后端运行时密钥
 
@@ -66,7 +67,8 @@ cd backend
 npx wrangler secret put B2_ACCESS_KEY_ID
 npx wrangler secret put B2_SECRET_ACCESS_KEY
 npx wrangler secret put UPLOAD_TOKEN
-npx wrangler secret put BREVO_API_KEY      # 可选，邮箱验证用
+npx wrangler secret put BREVO_API_KEY      # 注册验证码依赖它
+npx wrangler secret put BOOTSTRAP_TOKEN    # 仅创建首位站长时使用，创建后建议立即删除
 ```
 
 ### 4. D1 数据库
@@ -78,8 +80,10 @@ cd backend
 npx wrangler d1 create blog-db
 # 输出里的 database_id 填进 wrangler.toml，同时存进 GitHub Secret
 
-# 2. 建表（17 张表）
+# 2. 建表（新库用 schema.sql；旧库先执行增量迁移）
 npx wrangler d1 execute blog-db --file=./schema.sql --remote
+# 旧库（已有 users/posts 表）部署前必须执行：
+npx wrangler d1 execute blog-db --file=./migrations/005_bootstrap_and_view_count.sql --remote
 
 # 3. 验证
 npx wrangler d1 execute blog-db --remote --command "SELECT name FROM sqlite_master WHERE type='table'"
@@ -407,27 +411,32 @@ cd fe && NODE_OPTIONS=--openssl-legacy-provider npm run build && npx wrangler de
 
 ---
 
-## 九、创建站长账号（方案 B：D1 UPDATE 手动提权）
+## 九、创建站长账号（受控 bootstrap）
 
-方案 A（首个注册自动成站长）生效时，新库第一个账号已经是站长，通常不需要手动提权。
-但如果你的库里已经有普通用户（旧库迁移、第一个账号注册后需要换人），
-或没有采用方案 A，用下面的 SQL 把指定账号手动提为站长：
+公开注册接口已不再让首个注册者自动成为站长。正确流程：
+
+1. 在 Worker secrets 中配置一次性 `BOOTSTRAP_TOKEN`。
+2. 前台正常注册账号（必须填写邮箱验证码）。
+3. 注册请求额外带上 `bootstrapToken` 字段（官方前端不暴露该字段，用脚本/API 调用）：
+
+```bash
+curl -X POST 'https://你的API域名/api/legacy/user/regist' \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"owner","password":"你的强密码","email":"you@example.com","code":"邮箱收到的验证码","bootstrapToken":"你配置的 BOOTSTRAP_TOKEN"}'
+```
+
+4. 仅当库中尚无站长且 token 正确时，该账号会成为 `user_type=0 / role=admin`；
+   并发情况下由 `INSERT ... WHERE NOT EXISTS` 与部分唯一索引保证最多一个站长。
+5. 创建成功后立即删除 `BOOTSTRAP_TOKEN` secret：
 
 ```bash
 cd backend
-
-# 1. 先注册一个账号（前台注册页），然后查出现有用户
-npx wrangler d1 execute blog-db --remote --command "SELECT id, username, role, user_type FROM users"
-
-# 2. 把指定账号提为站长（把 '你的用户名' 换成上一步查到的 username）
-npx wrangler d1 execute blog-db --remote --command \
-  "UPDATE users SET role='admin', user_type=0, user_lv=6 WHERE username='你的用户名'"
-
-# 3. 重新登录：旧会话里缓存的角色不会自动刷新
+npx wrangler secret delete BOOTSTRAP_TOKEN
 ```
 
 > [!IMPORTANT]
-> 两套字段必须同步：`user_type=0`（站长）对应 `role='admin'`，
-> 后台权限判断同时读这两个字段。只改其中一个会出现前端显示是站长、接口仍报 403 的情况。
-> 这个方法对已有库也有效，适合补建站长或换人。
+> 旧库若已有站长，不要执行 bootstrap；公开注册一律是普通用户。
+> `role` 与 `user_type` 现在一一对应：`0=admin(站长)`、`1=write(管理员)`、`2=read(普通用户)`。
+> 旧库里若存在 `user_type=1, role=admin` 的残留数据，登录鉴权会按 `user_type` 推导为 write，
+> 需要站长在后台重新保存一次用户类型以同步字段。
 

@@ -162,6 +162,7 @@ CREATE TABLE poem_weiyan (
 -- posts
 CREATE TABLE posts (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  view_count INTEGER NOT NULL DEFAULT 0,  -- 文章热度；每次访问 +1
   slug       TEXT UNIQUE NOT NULL,
   title      TEXT NOT NULL DEFAULT '',       -- JSON: 支持 i18n (e.g. {"zh-CN":"标题","en":"Title"})
   date       TEXT NOT NULL,                  -- ISO 8601
@@ -292,3 +293,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
   ip TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT ''
 );
+
+-- 最多一个站长（user_type=0）；旧库若已存在多个站长，需先人工清理再建索引。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_boss ON users(user_type) WHERE user_type = 0;

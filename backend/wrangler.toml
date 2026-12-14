@@ -21,7 +21,7 @@ routes = [
 [[d1_databases]]
 binding = "DB"
 database_name = "blog"
-database_id = "d894eec2-4dc8-473a-92ca-efe3c13261de"
+database_id = "<YOUR_D1_DATABASE_ID>"
 
 [vars]
 B2_ENDPOINT = "https://s3.us-east-005.backblazeb2.com"

@@ -3,7 +3,7 @@ import type { Env, Role, UserRow } from '../lib/types'
 import { generateAvatar } from '../lib/avatar'
 import { requireAdmin, type AuthCtx } from '../lib/auth'
 import { hashPassword, nowIso } from '../lib/crypto'
-import { roleOf, userTypeOf, isValidType, isValidLv } from '../lib/userModel'
+import { roleOf, userTypeOf, isValidType, isValidLv, isBoss } from '../lib/userModel'
 import { ok, badRequest, notFound, fail } from '../lib/response'
 
 const r = new Hono<AuthCtx & { Bindings: Env }>()
@@ -44,18 +44,22 @@ r.post('/', async (c) => {
   if (!/^[a-zA-Z0-9_-]{3,32}$/.test(b.username)) return badRequest('用户名 3-32 位字母数字下划线')
   if (b.password.length < 8) return badRequest('密码至少 8 位')
   const role: Role = ROLES.includes(b.role as Role) ? (b.role as Role) : 'read'
+  const user_type = userTypeOf(role)
+
+  // requireAdmin 现在只允许站长；站长也不能通过建号制造第二个站长。
+  if (role === 'admin') return fail('不能通过建号接口创建站长', 409, 'boss_protected')
 
   const exists = await c.env.DB.prepare(`SELECT id FROM users WHERE username = ?1`)
     .bind(b.username).first()
   if (exists) return fail('用户名已存在', 409, 'conflict')
 
-  // 后台建号也给默认头像，否则新用户头像是空白
+  // 后台建号也给默认头像，否则新用户头像是空白；role/user_type 同步写入。
   const res = await c.env.DB
-    .prepare(`INSERT INTO users (username, password_hash, role, avatar, created_at) VALUES (?1,?2,?3,?4,?5)`)
-    .bind(b.username, await hashPassword(b.password), role, generateAvatar(b.username), nowIso())
+    .prepare(`INSERT INTO users (username, password_hash, role, user_type, avatar, created_at) VALUES (?1,?2,?3,?4,?5,?6)`)
+    .bind(b.username, await hashPassword(b.password), role, user_type, generateAvatar(b.username), nowIso())
     .run()
 
-  return ok({ id: res.meta.last_row_id, username: b.username, role }, { status: 201 })
+  return ok({ id: res.meta.last_row_id, username: b.username, role, user_type }, { status: 201 })
 })
 
 /** PUT /api/users/:id —— 改角色 / 启用停用 / 重置密码 */
@@ -94,18 +98,32 @@ r.put('/:id', async (c) => {
    * 2. 用户类型 1（管理员）与 0 合计不能少于 1 个启用账号，
    *    避免把所有管理权限都清空。
    */
-  const targetIsBoss = target.user_type === 0
-  const demotingByRole = b.role !== undefined && b.role !== 'admin'
-  const demotingByType = b.user_type !== undefined && b.user_type !== 0
-  const demoteTypeToOne = b.user_type !== undefined && b.user_type === 1
+  const targetIsBoss = isBoss(target)
+  const targetIsPrivileged = targetIsBoss || target.user_type === 1 || target.role === 'write'
 
-  if (targetIsBoss && (demotingByRole || demoteTypeToOne || b.user_type === 2 || b.disabled === true)) {
-    return fail('站长账号不可降级或停用', 409, 'boss_protected')
+  // 站长唯一：任何路径都不能把普通/管理员账号改成 user_type=0 或 role=admin。
+  const becomingBoss = b.user_type === 0 || b.role === 'admin'
+  if (becomingBoss && !targetIsBoss) {
+    return fail('不能创建第二个站长', 409, 'boss_protected')
   }
 
-  if ((demotingByRole || demotingByType || b.disabled === true) && (target.role === 'admin' || target.user_type <= 1)) {
+  // 站长本人不可降级/停用/删除；这里先拦降级与停用。
+  const demotingBoss = targetIsBoss && (
+    (b.user_type !== undefined && b.user_type !== 0) ||
+    (b.role !== undefined && b.role !== 'admin') ||
+    b.disabled === true
+  )
+  if (demotingBoss) return fail('站长账号不可降级或停用', 409, 'boss_protected')
+
+  const losingPrivilege = targetIsPrivileged && (
+    (b.user_type !== undefined && b.user_type !== target.user_type) ||
+    (b.role !== undefined && roleOf(target.user_type) !== 'admin' && b.role !== 'write') ||
+    b.disabled === true
+  )
+
+  if (losingPrivilege) {
     const admins = await c.env.DB
-      .prepare(`SELECT COUNT(*) c FROM users WHERE user_type IN (0,1) AND disabled=0`)
+      .prepare(`SELECT COUNT(*) c FROM users WHERE (user_type IN (0,1) OR role IN ('admin','write')) AND disabled=0`)
       .first<{ c: number }>()
     if ((admins?.c ?? 0) <= 1) {
       return fail('至少保留一个管理员', 409, 'last_admin')
@@ -115,7 +133,7 @@ r.put('/:id', async (c) => {
   const sets: string[] = []
   const vals: unknown[] = []
 
-  // 用户类型（0=admin 1=管理员 2=普通），同时同步 role
+  // 用户类型（0=站长 1=管理员 2=普通），role 与 user_type 始终同步推导。
   if (b.user_type !== undefined) {
     if (!isValidType(b.user_type)) return badRequest('user_type 必须是 0/1/2')
     sets.push(`user_type = ?${vals.length + 1}`); vals.push(b.user_type)
@@ -166,9 +184,9 @@ r.delete('/:id', async (c) => {
     return fail('站长账号不可删除', 409, 'boss_protected')
   }
 
-  if (target.user_type <= 1 || target.role === 'admin') {
+  if (target.user_type <= 1 || target.role === 'admin' || target.role === 'write') {
     const admins = await c.env.DB
-      .prepare(`SELECT COUNT(*) c FROM users WHERE user_type IN (0,1) AND disabled=0`).first<{ c: number }>()
+      .prepare(`SELECT COUNT(*) c FROM users WHERE (user_type IN (0,1) OR role IN ('admin','write')) AND disabled=0`).first<{ c: number }>()
     if ((admins?.c ?? 0) <= 1) return fail('至少保留一个管理员', 409, 'last_admin')
   }
 

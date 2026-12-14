@@ -1,5 +1,7 @@
 import type { UserRow, UserVO, Role, UserType, UserLv } from './types'
 
+type BossLike = { user_type: number, role?: string }
+
 /**
  * 官方用户体系映射。
  *
@@ -11,9 +13,16 @@ import type { UserRow, UserVO, Role, UserType, UserLv } from './types'
  * 两者保持同步，role 由 user_type 推导，避免数据不一致。
  */
 
-/** user_type → role（鉴权用） */
+/**
+ * user_type → role（鉴权用）
+ *
+ * 0 = 站长（admin），1 = 管理员（write），2 = 普通用户（read）。
+ * 旧实现把 0/1 都映射成 admin，导致 1 也能通过新 API 修改用户权限；
+ * 这里收紧为一一对应，避免 role/user_type 双体系互相提权。
+ */
 export function roleOf(userType: number): Role {
-  if (userType === 0 || userType === 1) return 'admin'
+  if (userType === 0) return 'admin'
+  if (userType === 1) return 'write'
   return 'read'
 }
 
@@ -23,6 +32,14 @@ export function userTypeOf(role: Role): UserType {
   if (role === 'write') return 1
   return 2
 }
+
+/** 是否为站长（唯一超级管理员） */
+export const isBoss = (u: BossLike): boolean =>
+  u.user_type === 0 || (u.user_type !== 1 && u.user_type !== 2 && u.role === 'admin')
+
+/** 是否为可管理内容的管理员（站长或 write 管理员） */
+export const isPrivileged = (u: BossLike): boolean =>
+  isBoss(u) || u.user_type === 1 || u.role === 'write'
 
 /** 等级中文名（官方 LV1..LV6） */
 export const LV_LABEL: Record<number, string> = {

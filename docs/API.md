@@ -47,8 +47,8 @@
 ### 用户类型与等级
 
 ```
-user_type  0=站长  1=管理员  2=普通用户
-role       admin / read（由 user_type 推导，自动同步）
+user_type  0=站长(admin)  1=管理员(write)  2=普通用户(read)
+role       admin / write / read（始终由 user_type 推导，自动同步）
 user_lv    1..6
 ```
 
@@ -76,8 +76,9 @@ user_lv    1..6
 
 **站长保护**（两级）：
 
-1. `user_type=0` 的账号**永久不可降级 / 停用 / 删除**
-2. `user_type ∈ {0,1}` 的启用账号至少保留 1 个
+1. `user_type=0` 的账号**永久不可降级 / 停用 / 删除**，且全库最多一个
+2. 任何接口都不能把已有账号改成 `user_type=0`
+3. `user_type ∈ {0,1}` 或 `role ∈ {admin,write}` 的启用账号至少保留 1 个
 
 ### 文章 `/api/posts`
 
@@ -200,7 +201,7 @@ ip_count_yest     username_yest
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | `/login` | **字段是 `account` 不是 `username`**；密码是 AES-128-ECB 密文，key `sarasarasarasara`；返回 `accessToken` |
-| POST | `/regist` | 注册，默认 `user_type=2` `user_lv=1` |
+| POST | `/regist` | 注册，邮箱验证码必填，默认 `user_type=2` `user_lv=1`；仅库中无站长且提供正确 `bootstrapToken` 时可成为首位站长 |
 | GET | `/logout` | 登出 |
 | GET | `/getUserInfo?id=N` | 公开信息 |
 | POST | `/updateUserInfo` | 改资料 |

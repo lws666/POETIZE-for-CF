@@ -24,6 +24,14 @@ import { sendMail, genCode, verifyCodeHtml } from '../lib/mail'
 const AES_KEY = 'sarasarasarasara'
 const SESSION_TTL_H = 24 * 7
 
+/** 恒定时间比较 bootstrap token，避免逐字节时序泄漏 */
+function timingSafeStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
 export const user = new Hono<{ Bindings: Env }>()
 
 /* ── AES-ECB 解密 ─────────────────────────────────────────── */
@@ -146,8 +154,17 @@ user.post('/regist', async (c) => {
   const b = await readBody(c)
   const username = (b.username || '').trim()
   const password = b.password || ''
-  const email = (b.email || '').trim()
+  const email = (b.email || '').trim().toLowerCase()
   const phone = (b.phoneNumber || '').trim()
+  const ip = c.req.header('CF-Connecting-IP') || 'unknown'
+
+  // 注册限流：IP + 邮箱双维度，防止抢注 bootstrap 与灌库。
+  if (!(await rateOkDb(c.env.DB, 'register:ip', ip, 20, 60_000))) {
+    return legacyErr('注册过于频繁，请稍后再试', 429)
+  }
+  if (email && !(await rateOkDb(c.env.DB, 'register:email', email, 5, 60_000))) {
+    return legacyErr('该邮箱注册过于频繁，请稍后再试', 429)
+  }
 
   // 官方校验：用户名不能是 11 位纯数字（避免与手机号混淆）、不能含 @
   if (!username) return legacyErr('请输入用户名', 400)
@@ -160,17 +177,17 @@ user.post('/regist', async (c) => {
   if (plain.length < 6) return legacyErr('密码至少 6 位', 400)
 
   /**
-   * 邮箱验证码校验。
+   * 邮箱验证码强制校验。
    *
-   * 官方前端把验证码放在 code 字段（注册表单第 4 个输入框）。
-   * 如果提供了 code 就必须校验通过；不提供则跳过（兼容脚本注册）。
+   * 官方前端把验证码放在 code 字段（注册表单第 4 个输入框），
+   * 并且已调用 /user/getCodeForForgetPassword 发送 register 用途验证码。
+   * 不允许留空跳过，否则 bootstrap 前的公开注册可被匿名滥用。
    */
   const code = (b.code || '').trim()
-  if (code) {
-    if (!email) return legacyErr('未填写邮箱，无法校验验证码', 400)
-    const vr = await consumeCode(c.env.DB, email, code, 'register')
-    if (!vr.ok) return legacyErr(vr.reason || '验证码错误', 400)
-  }
+  if (!code) return legacyErr('请输入邮箱验证码', 400)
+  if (!email) return legacyErr('未填写邮箱，无法校验验证码', 400)
+  const vr = await consumeCode(c.env.DB, email, code, 'register')
+  if (!vr.ok) return legacyErr(vr.reason || '验证码错误', 400)
 
   const dup = await c.env.DB.prepare(`SELECT id FROM users WHERE username=?1`).bind(username).first()
   if (dup) return legacyErr('用户名重复', 409)
@@ -194,25 +211,42 @@ user.post('/regist', async (c) => {
    */
   const avatar = generateAvatar(username)
 
-  // 方案 A：空库里第一个完成注册的人自动成为站长。
-  // 官方注册接口本来只建普通用户，新人部署后没有任何管理员，进不了 /admin。
-  // 仅在 users 表为空时生效一次；之后注册的都是普通用户。
-  const count = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM users`).first<{ n: number }>()
-  const first = (count?.n ?? 0) === 0
+  /**
+   * 受控 bootstrap：只有部署者配置了 BOOTSTRAP_TOKEN，并且注册时提供正确值，
+   * 且库中尚无站长时，本次注册才会成为站长；否则一律普通用户。
+   *
+   * 使用 INSERT ... SELECT ... WHERE NOT EXISTS 原子条件插入，配合
+   * 迁移中的 user_type=0 部分唯一索引，确保并发下最多一个站长。
+   */
+  const bootstrapToken = (b.bootstrapToken || '').trim()
+  const bootstrap =
+    !!c.env.BOOTSTRAP_TOKEN &&
+    !!bootstrapToken &&
+    timingSafeStr(bootstrapToken, c.env.BOOTSTRAP_TOKEN)
 
-  const res = await c.env.DB
-    .prepare(
-      `INSERT INTO users (username,password_hash,role,user_type,user_lv,email,phone_number,avatar,created_at,user_status)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,1)`
-    )
-    .bind(
-      username, await hashPassword(plain),
-      first ? 'admin' : 'read',
-      first ? 0 : 2,
-      first ? 6 : 1,
-      email, phone, avatar, nowIso()
-    )
-    .run()
+  const passwordHash = await hashPassword(plain)
+  const now = nowIso()
+
+  const res = bootstrap
+    ? await c.env.DB
+        .prepare(
+          `INSERT INTO users (username,password_hash,role,user_type,user_lv,email,phone_number,avatar,created_at,user_status)
+           SELECT ?1,?2,'admin',0,6,?3,?4,?5,?6,1
+           WHERE NOT EXISTS (SELECT 1 FROM users WHERE user_type=0)`
+        )
+        .bind(username, passwordHash, email, phone, avatar, now)
+        .run()
+    : await c.env.DB
+        .prepare(
+          `INSERT INTO users (username,password_hash,role,user_type,user_lv,email,phone_number,avatar,created_at,user_status)
+           VALUES (?1,?2,'read',2,1,?3,?4,?5,?6,1)`
+        )
+        .bind(username, passwordHash, email, phone, avatar, now)
+        .run()
+
+  if (!res.meta?.last_row_id) {
+    return legacyErr('站长已存在，bootstrap 注册未完成', 409)
+  }
 
   const id = Number(res.meta.last_row_id)
   const u = await c.env.DB.prepare(`SELECT * FROM users WHERE id=?1`).bind(id).first<UserRow>()

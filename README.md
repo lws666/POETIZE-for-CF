@@ -282,14 +282,17 @@ cd backend
 npx wrangler d1 create blog-db
 # 把输出里的 database_id 填进 wrangler.toml
 
-# 2. 初始化表结构
+# 2. 初始化表结构（新库 schema.sql；旧库必须先执行增量迁移）
 npx wrangler d1 execute blog-db --file=./schema.sql --remote
+# 旧库：
+npx wrangler d1 execute blog-db --file=./migrations/005_bootstrap_and_view_count.sql --remote
 
 # 3. 配置密钥
 npx wrangler secret put B2_ACCESS_KEY_ID
 npx wrangler secret put B2_SECRET_ACCESS_KEY
 npx wrangler secret put UPLOAD_TOKEN
-npx wrangler secret put BREVO_API_KEY     # 可选
+npx wrangler secret put BREVO_API_KEY     # 注册验证码依赖它
+npx wrangler secret put BOOTSTRAP_TOKEN   # 仅创建首位站长时使用，创建后删除
 
 # 4. 部署
 npx wrangler deploy

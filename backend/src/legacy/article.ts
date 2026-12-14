@@ -238,5 +238,29 @@ article.get('/getArticleById', async (c) => {
   return legacyOk({ ...base, locked: false })
 })
 
+/**
+ * POST /article/view —— 热度 +1
+ *
+ * 每次成功加载文章正文调用一次；不做 IP 去重。
+ * 单条 UPDATE 原子自增，避免读改写并发丢计数。
+ */
+article.post('/view', async (c) => {
+  const b = await c.req.json<{ id?: number }>().catch(() => ({} as { id?: number }))
+  const id = Number(b.id)
+  if (!Number.isFinite(id) || id <= 0) return badRequest('id 非法')
+
+  const exists = await c.env.DB.prepare(`SELECT id FROM posts WHERE id=?1 AND draft=0`).bind(id).first()
+  if (!exists) return notFound('文章不存在')
+
+  try {
+    await c.env.DB.prepare(`UPDATE posts SET view_count = view_count + 1 WHERE id=?1`).bind(id).run()
+  } catch (e) {
+    return legacyErr('热度计数未配置：请先应用 view_count 迁移', 503)
+  }
+
+  c.header('Cache-Control', 'no-store')
+  return ok({ counted: true, id })
+})
+
 /** 写操作：官方后台用，本项目暂不支持，返回明确错误 */
 article.all('/*', async (c) => legacyErr('该接口未在新后端实现', 501))

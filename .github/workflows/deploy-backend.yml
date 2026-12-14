@@ -45,7 +45,23 @@ jobs:
             exit 1
           fi
           sed -i "s|<YOUR_D1_DATABASE_ID>|$D1_ID|g" wrangler.toml
-          echo "database_id 已注入"
+
+          # fail-closed：占位符必须被替换，值必须是 UUID，且不能是原公开示例库。
+          if grep -q '<YOUR_D1_DATABASE_ID>' wrangler.toml; then
+            echo "::error::D1 database_id 占位符未被替换"
+            exit 1
+          fi
+          if ! grep -Eq '^database_id = "[0-9a-fA-F-]{36}"$' wrangler.toml; then
+            echo "::error::D1 database_id 格式非法"
+            exit 1
+          fi
+          OLD_ID_HASH="c175347773aabab1462444435b27031e8ac363bef5fbd3d77cd569ad8a58d07e"
+          NEW_ID_HASH="$(printf '%s' "$D1_ID" | sha256sum | cut -d' ' -f1)"
+          if [ "$NEW_ID_HASH" = "$OLD_ID_HASH" ]; then
+            echo "::error::拒绝使用公开示例 D1 数据库 ID"
+            exit 1
+          fi
+          echo "database_id 已注入并通过校验"
 
       - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@v3

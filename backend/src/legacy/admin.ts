@@ -8,6 +8,7 @@ import { readConfig, writeConfig } from '../lib/siteConfig'
 import { deriveSorts, deriveLabels, toLegacyArticle } from './mapper'
 import { stripFrontmatter, parseArr } from '../lib/posts'
 import { nowIso } from '../lib/crypto'
+import { roleOf, isBoss } from '../lib/userModel'
 
 /**
  * 官方管理后台接口适配。
@@ -264,6 +265,11 @@ admin.get('/admin/article/getArticleById', async (c) => {
     labelId: tags[0] ? (labelIdByName.get(tags[0]) ?? null) : null,
     /** 编辑页需要原始 markdown（含 frontmatter 也行，保存时再处理） */
     articleContent: row.content || '',
+    /** 后台编辑页仍需读回访问参数；此接口已 requireWrite，仅管理员可见 */
+    viewType: row.view_type || 'public',
+    viewValue: row.view_value || '',
+    tips: row.tips || '',
+    viewCount: Number((row as PostRow & { view_count?: number }).view_count ?? 0),
     draft: !!row.draft,
     recommendStatus: !!row.top
   })
@@ -921,11 +927,16 @@ admin.get('/admin/user/changeUserType', async (c) => {
   const type = Number(c.req.query('userType'))
   if (!Number.isFinite(id) || ![0, 1, 2].includes(type)) return legacyErr('参数非法', 400)
 
-  const target = await c.env.DB.prepare(`SELECT user_type FROM users WHERE id=?1`).bind(id).first<{ user_type: number }>()
-  if (target?.user_type === 0 && type !== 0) return legacyErr('站长账号不可降级', 409)
+  const target = await c.env.DB.prepare(`SELECT user_type, role FROM users WHERE id=?1`).bind(id).first<{ user_type: number, role: string }>()
+  if (!target) return legacyErr('用户不存在', 404)
+  const targetIsBoss = isBoss(target)
+
+  // 不允许制造第二个站长；站长本人也不从这里降级。
+  if (type === 0 && !targetIsBoss) return legacyErr('不能创建第二个站长', 409)
+  if (targetIsBoss && type !== 0) return legacyErr('站长账号不可降级', 409)
 
   await c.env.DB.prepare(`UPDATE users SET user_type=?1, role=?2 WHERE id=?3`)
-    .bind(type, type <= 1 ? 'admin' : 'read', id).run()
+    .bind(type, roleOf(type), id).run()
   const _u = await guardUser(c)
   await audit(c.env.DB, {
     userId: _u?.id ?? 0, username: _u?.username ?? 'unknown',
@@ -966,8 +977,20 @@ admin.get('/user/changeUserStatus', async (c) => {
   const id = Number(c.req.query('userId') ?? c.req.query('id'))
   const status = c.req.query('userStatus')
   if (!Number.isFinite(id)) return legacyErr('id 非法', 400)
+  const target = await c.env.DB.prepare(`SELECT user_type, role FROM users WHERE id=?1`).bind(id).first<{ user_type: number, role: string }>()
+  if (!target) return legacyErr('用户不存在', 404)
+
+  const disabling = status === 'false'
+  if (disabling && isBoss(target)) return legacyErr('站长账号不可停用', 409)
+  if (disabling && (target.user_type === 1 || target.role === 'write')) {
+    const admins = await c.env.DB
+      .prepare(`SELECT COUNT(*) c FROM users WHERE (user_type IN (0,1) OR role IN ('admin','write')) AND disabled=0`)
+      .first<{ c: number }>()
+    if ((admins?.c ?? 0) <= 1) return legacyErr('至少保留一个管理员', 409)
+  }
+
   await c.env.DB.prepare(`UPDATE users SET user_status=?1, disabled=?2 WHERE id=?3`)
-    .bind(status === 'false' ? 0 : 1, status === 'false' ? 1 : 0, id).run()
+    .bind(disabling ? 0 : 1, disabling ? 1 : 0, id).run()
   const _u = await guardUser(c)
   await audit(c.env.DB, {
     userId: _u?.id ?? 0, username: _u?.username ?? 'unknown',
@@ -1001,8 +1024,15 @@ admin.get('/user/deleteUser', async (c) => {
   if (denied) return denied
   const id = Number(c.req.query('userId') ?? c.req.query('id'))
   if (!Number.isFinite(id)) return legacyErr('id 非法', 400)
-  const u = await c.env.DB.prepare(`SELECT user_type FROM users WHERE id=?1`).bind(id).first<{ user_type: number }>()
-  if (u?.user_type === 0) return legacyErr('站长账号不可删除', 409)
+  const u = await c.env.DB.prepare(`SELECT user_type, role FROM users WHERE id=?1`).bind(id).first<{ user_type: number, role: string }>()
+  if (!u) return legacyErr('用户不存在', 404)
+  if (isBoss(u)) return legacyErr('站长账号不可删除', 409)
+  if (u.user_type === 1 || u.role === 'write') {
+    const admins = await c.env.DB
+      .prepare(`SELECT COUNT(*) c FROM users WHERE (user_type IN (0,1) OR role IN ('admin','write')) AND disabled=0`)
+      .first<{ c: number }>()
+    if ((admins?.c ?? 0) <= 1) return legacyErr('至少保留一个管理员', 409)
+  }
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM sessions WHERE user_id=?1`).bind(id),
     c.env.DB.prepare(`DELETE FROM users WHERE id=?1`).bind(id)

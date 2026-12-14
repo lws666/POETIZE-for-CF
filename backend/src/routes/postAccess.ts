@@ -11,12 +11,12 @@ r.get('/types', (c) =>
   ok(VIEW_TYPES.map(t => ({ value: t, label: VIEW_LABEL[t] })))
 )
 
-/** GET /api/post-access/:slug —— 读某篇的访问设置 */
+/** GET /api/post-access/:slug —— 读某篇的公开访问设置（不返回 view_value） */
 r.get('/:slug', async (c) => {
   const row = await c.env.DB
-    .prepare(`SELECT slug, view_type, view_value, tips FROM posts WHERE slug = ?1`)
+    .prepare(`SELECT slug, view_type, tips FROM posts WHERE slug = ?1`)
     .bind(c.req.param('slug'))
-    .first<Pick<PostRow, 'slug' | 'view_type' | 'view_value' | 'tips'>>()
+    .first<Pick<PostRow, 'slug' | 'view_type' | 'tips'>>()
   if (!row) return notFound('文章不存在')
   return ok(row)
 })
@@ -67,10 +67,10 @@ r.put('/:slug', requireWrite, async (c) => {
   return ok({ slug, view_type: type, view_value: value, tips })
 })
 
-/** GET /api/post-access —— 列出所有非公开文章 */
-r.get('/', async (c) => {
+/** GET /api/post-access —— 管理端列出所有非公开文章（含脱敏后的访问配置） */
+r.get('/', requireWrite, async (c) => {
   const { results } = await c.env.DB
-    .prepare(`SELECT slug, title, view_type, view_value, tips FROM posts WHERE view_type <> 'public' ORDER BY id DESC`)
+    .prepare(`SELECT slug, title, view_type, tips FROM posts WHERE view_type <> 'public' ORDER BY id DESC`)
     .all()
   return ok(results)
 })
