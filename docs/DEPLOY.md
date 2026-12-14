@@ -13,7 +13,7 @@
 | # | 文件 | 当前是 lin 的值 | 你在 Fork 里改成 | 不改的后果 |
 |---|---|---|---|---|
 | 1 | `backend/wrangler.toml` | `routes` 三条 `custom_domain`：`api.lwsnb.dpdns.org` / `api.lwsnb.eu.cc` / `img.lwsnb.eu.cc` | 删掉整个 `routes` 数组（域名去 Dashboard → Domains & Routes 手动绑定），或换成你自己的 api / img 域名 | 域名不在你的 Cloudflare 账号 → `wrangler deploy` 报错 |
-| 2 | `backend/wrangler.toml` | `database_id = "<YOUR_D1_DATABASE_ID>"`（占位符） | 走 CI 自动部署：在 GitHub 配 Secret `D1_DATABASE_ID`，CI 注入占位符并 fail-closed 校验；手动部署：本地临时替换后部署，提交前不要写回真实 ID | 未配置 Secret 时 CI 失败；绝不能再使用原公开示例库 ID |
+| 2 | `backend/wrangler.toml` | `database_id = "<YOUR_D1_DATABASE_ID>"`（占位符） | 走 CI 自动部署：在 GitHub 配 Secret `D1_DATABASE_ID`，CI 注入占位符并 fail-closed 校验非空/格式；手动部署：本地临时替换后部署，提交前不要写回真实 ID | 未配置 Secret 时 CI 失败；Fork 必须使用自己的 Secret |
 | 3 | `backend/wrangler.toml` | `ALLOWED_ORIGINS` 只放行 `www.lwsnb.eu.cc` 和几个 pages.dev | 加上你的前端域名，如 `https://你的域名` | CORS 被拒 → 前端**白屏** |
 | 4 | `backend/wrangler.toml` | `B2_BUCKET = "Valaxy"`、`B2_PUBLIC_URL = "https://img.lwsnb.eu.cc"`、`B2_ENDPOINT` / `B2_REGION`（他的区域）、`MAIL_FROM = "lwsnb555555@gmail.com"`、`MAIL_FROM_NAME = "谢谢の博客"` | 换成你自己的桶名、图片域名、区域、已验证发件邮箱 | 图片 404 / 邮件从 lin 的邮箱发出 |
 | 5 | `fe/src/utils/constant.js` | `baseURL: "https://api.lwsnb.eu.cc/api/legacy"` | `https://你的-worker-域名/api/legacy` | 前端请求打到 lin 的 API |
@@ -55,8 +55,8 @@
 
 > [!IMPORTANT]
 > `D1_DATABASE_ID` 必须配置。后端工作流会用 `sed` 把它注入 `backend/wrangler.toml`
-> 的 `<YOUR_D1_DATABASE_ID>` 占位符，并检查：Secret 非空、占位符已被替换、值是 UUID、
-> 且不是原公开示例库 ID。任一检查失败 CI 都会退出，不会部署。
+> 的 `<YOUR_D1_DATABASE_ID>` 占位符，并检查：Secret 非空、占位符已被替换、值是 UUID。
+> 任一检查失败 CI 都会退出，不会部署。Fork 保护依赖仓库内保留占位符以及每个 Fork 必须自行配置 Secret。
 
 ### 3. 后端运行时密钥
 
